@@ -1,0 +1,8 @@
+<resources>
+    <!-- Colours from app/src/theme.rs. -->
+    <style name="TextDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#F29C72</item>
+        <item name="android:colorBackgroundFloating">#36352D</item>
+        <item name="android:textColorPrimary">#F7EDDC</item>
+    </style>
+</resources>

@@ -123,12 +123,7 @@ fn heard(node: &Arc<Node>, message: &[u8], from: SocketAddr) {
 async fn probe(node: &Node, http: &reqwest::Client, to: SocketAddr) -> bool {
     for protocol in ["https", "http"] {
         let url = format!("{protocol}://{to}/api/localsend/v2/register");
-        let reply = http
-            .post(url)
-            .json(&node.info())
-            .timeout(PROBE * 2)
-            .send()
-            .await;
+        let reply = http.post(url).json(&node.info()).timeout(PROBE * 2).send().await;
         match reply {
             Ok(reply) => {
                 if let Ok(info) = reply.json::<Info>().await {
@@ -157,11 +152,7 @@ pub async fn add(node: &Node, address: &str) -> Result<(), String> {
     let address = address.trim();
     let to = address
         .parse::<SocketAddr>()
-        .or_else(|_| {
-            address
-                .parse::<IpAddr>()
-                .map(|ip| SocketAddr::new(ip, PORT))
-        })
+        .or_else(|_| address.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, PORT)))
         .map_err(|_| "Enter an IP address like 192.168.1.5")?;
     if probe(node, &tls::client(None, PROBE), to).await {
         Ok(())
@@ -176,15 +167,12 @@ pub async fn scan(node: &Node) {
     multicast(node, true);
     // shortcut: sweeps only the /24 around each address; read the real netmask if larger LANs matter.
     let http = tls::client(None, PROBE);
-    let targets = interfaces()
-        .into_iter()
-        .filter(|ip| ip.is_private())
-        .flat_map(|own| {
-            let [a, b, c, d] = own.octets();
-            (1..255)
-                .filter(move |host| *host != d)
-                .map(move |host| SocketAddr::from(([a, b, c, host], PORT)))
-        });
+    let targets = interfaces().into_iter().filter(|ip| ip.is_private()).flat_map(|own| {
+        let [a, b, c, d] = own.octets();
+        (1..255)
+            .filter(move |host| *host != d)
+            .map(move |host| SocketAddr::from(([a, b, c, host], PORT)))
+    });
     futures_util::stream::iter(targets)
         .for_each_concurrent(64, |to| {
             let http = &http;

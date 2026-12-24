@@ -37,12 +37,7 @@ fn safe_component(raw: &str) -> String {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    let base = clean
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
+    let base = clean.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (base.len() == 4
             && (base.starts_with("COM") || base.starts_with("LPT"))
@@ -137,11 +132,7 @@ mod tests {
             ("...", "file"),
             ("", "file"),
         ] {
-            assert_eq!(
-                safe_relative(raw),
-                want.split('/').collect::<PathBuf>(),
-                "{raw}"
-            );
+            assert_eq!(safe_relative(raw), want.split('/').collect::<PathBuf>(), "{raw}");
         }
         let long = safe_relative(&format!("{}.jpeg", "ü".repeat(300)));
         assert!(long.to_str().unwrap().len() < 220 && long.extension().unwrap() == "jpeg");

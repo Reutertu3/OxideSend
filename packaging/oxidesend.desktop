@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OxideSend
+Comment=Send files and messages to nearby devices
+Exec=oxidesend
+Icon=oxidesend
+Categories=Network;FileTransfer;
+Terminal=false
+StartupWMClass=oxidesend

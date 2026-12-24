@@ -29,6 +29,7 @@ fn node(alias: &str, auto_accept: bool) -> (Arc<Node>, Temp) {
         device_model: "Test".into(),
         device_type: "desktop".into(),
         open: Box::new(|path| std::fs::File::open(path)),
+        wake: Box::new(|| {}),
     };
     let node = Arc::new(Node::new(config, listener.local_addr().unwrap().port()).unwrap());
     tokio::spawn(server::serve(node.clone(), listener));
@@ -58,10 +59,7 @@ fn file(dir: &Path, name: &str, size: usize) -> (Item, Vec<u8>) {
 
 async fn wait(node: &Node, id: &str, want: Status) {
     for _ in 0..600 {
-        let now = node
-            .state()
-            .transfer(id)
-            .map(|t| (t.status, t.error.clone()));
+        let now = node.state().transfer(id).map(|t| (t.status, t.error.clone()));
         match now {
             Some((status, _)) if status == want => return,
             Some((status, error)) if status.finished() => panic!("ended as {status:?}: {error:?}"),
@@ -84,10 +82,7 @@ async fn transfers_run_side_by_side_without_confirmation() {
     wait(&a, &second, Status::Done).await;
     let inbox = b.settings().save_dir;
     assert_eq!(std::fs::read(inbox.join("sub/one.bin")).unwrap(), one_data);
-    assert_eq!(
-        std::fs::read(inbox.join("sub/one (1).bin")).unwrap(),
-        one_data
-    );
+    assert_eq!(std::fs::read(inbox.join("sub/one (1).bin")).unwrap(), one_data);
     assert_eq!(std::fs::read(inbox.join("two.bin")).unwrap(), two_data);
     assert_eq!(
         std::fs::read_dir(inbox.join("sub")).unwrap().count(),
@@ -161,9 +156,7 @@ async fn dropped_connection_resumes() {
                 let (mut server_read, mut server_write) = server.split();
                 let mut up = client_read.take(if n < 3 { 10_000_000 } else { u64::MAX });
                 let up = async {
-                    let sent = tokio::io::copy(&mut up, &mut server_write)
-                        .await
-                        .unwrap_or(0);
+                    let sent = tokio::io::copy(&mut up, &mut server_write).await.unwrap_or(0);
                     total.fetch_add(sent, std::sync::atomic::Ordering::Relaxed);
                 };
                 tokio::select! {
@@ -203,9 +196,7 @@ async fn impostor_is_rejected() {
 async fn finds_a_device_by_address() {
     let (a, _a) = node("a", false);
     let (b, _b) = node("b", false);
-    discovery::add(&a, &format!("127.0.0.1:{}", b.port))
-        .await
-        .unwrap();
+    discovery::add(&a, &format!("127.0.0.1:{}", b.port)).await.unwrap();
     assert_eq!(a.device(&b.info().fingerprint).unwrap().info.alias, "b");
     assert!(
         b.device(&a.info().fingerprint).is_some(),
@@ -238,10 +229,7 @@ async fn six_gigabytes() {
     while !a.state().transfer(&id).unwrap().status.finished() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    println!(
-        "{:.0} MB/s",
-        SIZE as f64 / 1e6 / start.elapsed().as_secs_f64()
-    );
+    println!("{:.0} MB/s", SIZE as f64 / 1e6 / start.elapsed().as_secs_f64());
     wait(&a, &id, Status::Done).await;
     let mut got = std::fs::File::open(b.settings().save_dir.join("huge.bin")).unwrap();
     assert_eq!(got.seek(SeekFrom::End(-4)).unwrap(), SIZE - 4);

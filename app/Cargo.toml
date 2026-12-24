@@ -1,0 +1,29 @@
+[package]
+name = "oxidesend"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "oxidesend_app"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oxidesend-core = { path = "../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+dirs = "6"
+eframe = "0.37"
+gethostname = "1"
+rfd = "0.18"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Only here to switch on screen reader support, which eframe leaves off on Android.
+accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_android"] }
+android-activity = "0.6"
+# wgpu's default limits reject phones with basic graphics drivers; OpenGL ES runs on all of them.
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "android-game-activity", "default_fonts", "glow"] }
+jni = "0.21"
+
+[build-dependencies]
+winresource = "0.1"

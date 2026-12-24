@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::{fs, io};
@@ -25,8 +24,7 @@ pub struct Settings {
     pub auto_accept: bool,
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Status {
     /// Incoming, the user has not answered yet.
     Asking,
@@ -57,8 +55,6 @@ pub struct Job {
     pub items: Vec<Item>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Transfer {
     pub id: String,
     pub incoming: bool,
@@ -71,14 +67,10 @@ pub struct Transfer {
     pub done: u64,
     pub error: Option<String>,
     pub text: Option<String>,
-    #[serde(skip)]
     pub cancel: CancellationToken,
-    #[serde(skip)]
     pub answer: Option<oneshot::Sender<bool>>,
-    #[serde(skip)]
     pub job: Option<Arc<Job>>,
     /// Peer fingerprint and session id, so either side can cancel.
-    #[serde(skip)]
     pub remote: Option<(String, String)>,
 }
 
@@ -126,11 +118,7 @@ pub struct Device {
 
 impl Device {
     pub fn url(&self, path: &str) -> String {
-        let scheme = if self.info.protocol == "http" {
-            "http"
-        } else {
-            "https"
-        };
+        let scheme = if self.info.protocol == "http" { "http" } else { "https" };
         format!(
             "{scheme}://{}{path}",
             std::net::SocketAddr::new(self.ip, self.info.port)
@@ -160,6 +148,8 @@ pub struct Config {
     pub device_type: String,
     /// Opens a `Source::File`; Android needs its content resolver for this.
     pub open: Opener,
+    /// Called after every change. May run while the state is locked, so it must not touch the node.
+    pub wake: Box<dyn Fn() + Send + Sync>,
 }
 
 pub struct Node {
@@ -168,7 +158,6 @@ pub struct Node {
     pub port: u16,
     settings: Mutex<Settings>,
     state: Mutex<State>,
-    dirty: AtomicBool,
 }
 
 impl Node {
@@ -185,7 +174,6 @@ impl Node {
             port,
             settings: Mutex::new(settings),
             state: Mutex::default(),
-            dirty: AtomicBool::new(true),
         })
     }
 
@@ -194,10 +182,7 @@ impl Node {
     }
 
     pub fn save_settings(&self, new: Settings) -> io::Result<()> {
-        fs::write(
-            self.config.dir.join("settings.json"),
-            serde_json::to_vec_pretty(&new)?,
-        )?;
+        fs::write(self.config.dir.join("settings.json"), serde_json::to_vec_pretty(&new)?)?;
         *self.settings.lock().unwrap() = new;
         self.touch();
         Ok(())
@@ -222,35 +207,16 @@ impl Node {
     }
 
     pub fn touch(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
+        (self.config.wake)();
     }
 
-    /// True once after every change; the UI polls this instead of getting an event per chunk.
-    pub fn take_dirty(&self) -> bool {
-        self.dirty.swap(false, Ordering::Relaxed)
-    }
-
-    /// Everything the UI shows.
-    pub fn snapshot(&self) -> serde_json::Value {
-        let settings = self.settings();
-        let state = self.state();
-        let mut devices: Vec<_> = state.devices.values().collect();
-        devices.sort_by_key(|d| (d.info.alias.to_lowercase(), d.info.fingerprint.clone()));
-        let devices: Vec<_> = devices
+    /// Whether anything is on its way, so the device should stay awake.
+    pub fn busy(&self) -> bool {
+        self.state()
+            .transfers
             .iter()
-            .map(|d| {
-                serde_json::json!({
-                    "id": d.info.fingerprint, "alias": d.info.alias, "kind": d.info.device_type,
-                    "model": d.info.device_model, "ip": d.ip,
-                })
-            })
-            .collect();
-        serde_json::json!({
-            "settings": settings, "devices": devices, "transfers": state.transfers,
-            "defaultPort": self.port == PORT,
-        })
+            .any(|t| !t.status.finished() && t.status != Status::Asking)
     }
-
     pub fn seen(&self, mut info: Info, ip: IpAddr, sticky: bool) {
         if info.fingerprint.is_empty() || info.fingerprint == self.identity.fingerprint() {
             return;
@@ -259,11 +225,7 @@ impl Node {
             info.port = PORT;
         }
         let mut state = self.state();
-        let sticky = sticky
-            || state
-                .devices
-                .get(&info.fingerprint)
-                .is_some_and(|d| d.sticky);
+        let sticky = sticky || state.devices.get(&info.fingerprint).is_some_and(|d| d.sticky);
         state.devices.insert(
             info.fingerprint.clone(),
             Device {
@@ -280,9 +242,7 @@ impl Node {
     pub fn expire_devices(&self) {
         let mut state = self.state();
         let before = state.devices.len();
-        state
-            .devices
-            .retain(|_, d| d.sticky || d.seen.elapsed() < DEVICE_TTL);
+        state.devices.retain(|_, d| d.sticky || d.seen.elapsed() < DEVICE_TTL);
         if state.devices.len() != before {
             self.touch();
         }

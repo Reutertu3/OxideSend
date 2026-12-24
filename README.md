@@ -15,7 +15,7 @@ Every push builds these under *Actions*; version tags publish them under *Releas
 | System | File |
 | --- | --- |
 | Linux | `OxideSend-linux-x86_64.AppImage` (run `chmod +x` on it first) |
-| Windows | `OxideSend-windows-x86_64-portable.exe` (needs WebView2, which Windows 11 includes) |
+| Windows | `OxideSend-windows-x86_64-portable.exe` (one file, nothing to install) |
 | Android 11+ | `OxideSend-android.apk` |
 
 If devices don't find each other, allow OxideSend through the firewall (TCP and UDP port 53317), or use *Add by address*.
@@ -34,8 +34,11 @@ Keep a backup of the keystore. If it is lost, users have to uninstall the app be
 
 ## Development
 
-- `core/`: protocol, discovery and transfers. Test it with `cargo test -p oxidesend-core`.
-- `src-tauri/`: the [Tauri](https://tauri.app) app around it, including the Android project.
-- `ui/`: plain HTML, CSS and JavaScript, no build step.
+- `core/`: protocol, discovery and transfers. No interface code.
+- `app/`: the interface, drawn with [egui](https://github.com/emilk/egui) on every system. There is no web view.
+- `android/`: the small Kotlin part that offers Android's file picker, text dialog and background service to the app.
+- `packaging/`: scripts that build the AppImage and the APK into `dist/`.
 
-Run the app with `cargo tauri dev` after installing Tauri's [prerequisites](https://tauri.app/start/prerequisites/) and `cargo install tauri-cli`.
+`cargo run -p oxidesend` starts the app, `cargo test --workspace` runs the tests.
+
+The colours and type follow the design language of [OxideGroundControl](https://github.com/Reutertu3/oxidegroundcontrol). The font is [B612](https://github.com/polarsys/b612), under the [SIL Open Font License](app/assets/B612-OFL.txt).

@@ -29,14 +29,7 @@ pub fn send(node: &Arc<Node>, to: &str, items: Vec<Item>) -> Result<String, Stri
     if items.is_empty() {
         return Err("There is nothing to send in that folder".into());
     }
-    start(
-        node,
-        Arc::new(Job {
-            to: to.into(),
-            items,
-        }),
-        None,
-    )
+    start(node, Arc::new(Job { to: to.into(), items }), None)
 }
 
 /// Runs a finished job again, for example with the PIN the other side asked for.
@@ -53,9 +46,7 @@ pub fn retry(node: &Arc<Node>, id: &str, pin: Option<String>) -> Result<(), Stri
 }
 
 fn start(node: &Arc<Node>, job: Arc<Job>, pin: Option<String>) -> Result<String, String> {
-    let device = node
-        .device(&job.to)
-        .ok_or("That device is no longer nearby")?;
+    let device = node.device(&job.to).ok_or("That device is no longer nearby")?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut transfer = Transfer::new(id.clone(), false, &device.info, Status::Waiting);
     if let [Item {
@@ -96,13 +87,7 @@ fn client(device: &Device) -> Client {
     tls::client(Some(device.info.fingerprint.clone()), CONNECT)
 }
 
-async fn run(
-    node: &Node,
-    id: &str,
-    job: &Job,
-    device: Device,
-    pin: Option<String>,
-) -> Result<(), End> {
+async fn run(node: &Node, id: &str, job: &Job, device: Device, pin: Option<String>) -> Result<(), End> {
     let http = client(&device);
     let files: HashMap<String, FileMeta> = job
         .items
@@ -113,9 +98,7 @@ async fn run(
                 id: i.to_string(),
                 file_name: item.name.clone(),
                 size: item.size,
-                file_type: mime_guess::from_path(&item.name)
-                    .first_or_octet_stream()
-                    .to_string(),
+                file_type: mime_guess::from_path(&item.name).first_or_octet_stream().to_string(),
                 sha256: None,
                 preview: match &item.source {
                     Source::Text(text) => Some(text.clone()),
@@ -134,9 +117,7 @@ async fn run(
     let session: PrepareResponse = loop {
         let url = device.url("/api/localsend/v2/prepare-upload");
         let reply = http.post(url).query(&pin).json(&request).send().await;
-        let reply = reply.map_err(|_| {
-            failed("Could not reach the device. Check that it's on the same network")
-        })?;
+        let reply = reply.map_err(|_| failed("Could not reach the device. Check that it's on the same network"))?;
         match reply.status() {
             StatusCode::OK => {
                 break reply
@@ -157,9 +138,7 @@ async fn run(
                 node.update(id, |t| t.status = Status::Busy);
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
-            StatusCode::TOO_MANY_REQUESTS => {
-                return Err(failed("Too many attempts. Wait a moment, then try again"))
-            }
+            StatusCode::TOO_MANY_REQUESTS => return Err(failed("Too many attempts. Wait a moment, then try again")),
             other => return Err(failed(format!("The device refused the transfer ({other})"))),
         }
     };
@@ -198,12 +177,7 @@ async fn run(
                 // Free the other side right away instead of leaving it waiting.
                 let device = node.device(&job.to).unwrap_or(device);
                 let url = device.url("/api/localsend/v2/cancel");
-                let _ = http
-                    .post(url)
-                    .query(&query[..1])
-                    .timeout(CONNECT)
-                    .send()
-                    .await;
+                let _ = http.post(url).query(&query[..1]).timeout(CONNECT).send().await;
                 return Err(failed(message));
             }
             base += item.size;
@@ -249,14 +223,7 @@ impl Upload<'_> {
                 // The device may have come back under a new address.
                 device = self.node.device(&device.info.fingerprint).unwrap_or(device);
                 let url = device.url("/api/oxidesend/v1/offset");
-                match self
-                    .http
-                    .get(url)
-                    .query(&self.query)
-                    .timeout(STALL)
-                    .send()
-                    .await
-                {
+                match self.http.get(url).query(&self.query).timeout(STALL).send().await {
                     Ok(r) if r.status() == StatusCode::OK => match r.json::<Offset>().await {
                         Ok(o) => break o.offset.min(self.item.size),
                         Err(e) => why = e.to_string(),
@@ -285,19 +252,15 @@ impl Upload<'_> {
                     file.seek(SeekFrom::Start(offset))?;
                     Ok(tokio::fs::File::from_std(file))
                 };
-                let file = open().map_err(|e| {
-                    Failure::Fatal(format!("Could not read {}: {e}", self.item.name))
-                })?;
+                let file = open().map_err(|e| Failure::Fatal(format!("Could not read {}: {e}", self.item.name)))?;
                 let sent = self.sent.clone();
                 sent.store(offset, Relaxed);
                 Body::wrap_stream(
-                    ReaderStream::with_capacity(file.take(length), 256 << 10).inspect(
-                        move |chunk| {
-                            if let Ok(bytes) = chunk {
-                                sent.fetch_add(bytes.len() as u64, Relaxed);
-                            }
-                        },
-                    ),
+                    ReaderStream::with_capacity(file.take(length), 256 << 10).inspect(move |chunk| {
+                        if let Ok(bytes) = chunk {
+                            sent.fetch_add(bytes.len() as u64, Relaxed);
+                        }
+                    }),
                 )
             }
         };
@@ -336,8 +299,7 @@ impl Upload<'_> {
         let reply = reply.map_err(|_| Failure::Retry("the connection was lost".into()))?;
         let status = reply.status();
         if status.is_success() {
-            self.node
-                .update(self.id, |t| t.done = self.base + self.item.size);
+            self.node.update(self.id, |t| t.done = self.base + self.item.size);
             return Ok(());
         }
         let message = reply.text().await.unwrap_or_default();
@@ -347,9 +309,7 @@ impl Upload<'_> {
             message
         };
         Err(
-            if status == StatusCode::INTERNAL_SERVER_ERROR
-                || status == StatusCode::UNPROCESSABLE_ENTITY
-            {
+            if status == StatusCode::INTERNAL_SERVER_ERROR || status == StatusCode::UNPROCESSABLE_ENTITY {
                 Failure::Retry(message)
             } else {
                 Failure::Fatal(message)

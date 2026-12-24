@@ -1,0 +1,151 @@
+package io.github.reutertu3.oxidesend
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import com.google.androidgamesdk.GameActivity
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
+
+/** The interface is drawn in Rust. This class offers it the parts only Android can do. */
+class MainActivity : GameActivity() {
+  // Implemented in app/src/android.rs, which also calls the public functions below.
+  private external fun onFiles(uris: Array<String>, names: Array<String>, sizes: LongArray)
+  private external fun onText(tag: String, value: String)
+  private external fun onBack()
+  private external fun onInsets(left: Int, top: Int, right: Int, bottom: Int)
+
+  private lateinit var multicast: WifiManager.MulticastLock
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.setDecorFitsSystemWindows(false)
+    window.decorView.setOnApplyWindowInsetsListener { view, insets ->
+      val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+      onInsets(bars.left, bars.top, bars.right, bars.bottom)
+      view.onApplyWindowInsets(insets)
+    }
+    // Android drops multicast packets, and with them device discovery, unless an app holds this lock.
+    multicast = applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("oxidesend")
+    multicast.acquire()
+  }
+
+  // The Rust event loop runs once per process and does not stop on request. Waiting for it, as
+  // super.onDestroy() does, would freeze the app. Android starts a fresh process when needed.
+  @SuppressLint("MissingSuperCall")
+  override fun onDestroy() {
+    exitProcess(0)
+  }
+
+  // GameActivity would swallow the back key.
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+    if (event.action == KeyEvent.ACTION_UP) onBack()
+    return true
+  }
+
+  fun leave() = runOnUiThread { moveTaskToBack(true) }
+
+  /** Throws when the app is in the background, where Android forbids starting a service. */
+  fun setBusy(busy: Boolean) {
+    val service = Intent(this, TransferService::class.java)
+    if (busy) startService(service) else stopService(service)
+  }
+
+  fun copyText(text: String) =
+    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OxideSend", text))
+
+  fun pickFiles() {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("*/*")
+      .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    runOnUiThread { startActivityForResult(intent, 1) }
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    val clip = data?.clipData
+    val uris = when {
+      resultCode != RESULT_OK || data == null -> emptyList()
+      clip != null -> List(clip.itemCount) { clip.getItemAt(it).uri }
+      else -> listOfNotNull(data.data)
+    }
+    // Asking for names and sizes can be slow for files in the cloud.
+    thread {
+      val files = uris.map(::describe)
+      onFiles(
+        uris.map(Uri::toString).toTypedArray(),
+        files.map { it.first }.toTypedArray(),
+        files.map { it.second }.toLongArray(),
+      )
+    }
+  }
+
+  private fun describe(uri: Uri): Pair<String, Long> {
+    var name = uri.lastPathSegment ?: "file"
+    var size = -1L
+    val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+    contentResolver.query(uri, columns, null, null, null)?.use {
+      if (it.moveToFirst()) {
+        name = it.getString(0) ?: name
+        if (!it.isNull(1)) size = it.getLong(1)
+      }
+    }
+    return name to size
+  }
+
+  fun openFile(uri: String): Int =
+    contentResolver.openFileDescriptor(Uri.parse(uri), "r")!!.detachFd()
+
+  fun askText(tag: String, title: String, value: String) {
+    runOnUiThread { showTextDialog(tag, title, value) }
+  }
+
+  private fun showTextDialog(tag: String, title: String, value: String) {
+    val builder = AlertDialog.Builder(this, R.style.TextDialog)
+    val input = EditText(builder.context).apply {
+      inputType = InputType.TYPE_CLASS_TEXT or if (tag == "message") {
+        InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+          InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+      } else {
+        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+      }
+      if (tag == "message") maxLines = 8
+      setText(value)
+      setSelection(value.length)
+    }
+    val space = (20 * resources.displayMetrics.density).toInt()
+    val frame = FrameLayout(this).apply {
+      setPadding(space, 0, space, 0)
+      addView(input)
+    }
+    val dialog = builder
+      .setTitle(title)
+      .setView(frame)
+      .setPositiveButton(android.R.string.ok) { _, _ -> onText(tag, input.text.toString()) }
+      .setNegativeButton(android.R.string.cancel, null)
+      .create()
+    dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    dialog.show()
+    input.requestFocus()
+  }
+
+  companion object {
+    init {
+      System.loadLibrary("oxidesend_app")
+    }
+  }
+}

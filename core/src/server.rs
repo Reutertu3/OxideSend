@@ -46,10 +46,7 @@ struct Incoming {
 }
 
 pub async fn serve(node: Shared, listener: std::net::TcpListener) -> std::io::Result<()> {
-    let tls = node
-        .identity
-        .server_config()
-        .map_err(std::io::Error::other)?;
+    let tls = node.identity.server_config().map_err(std::io::Error::other)?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls));
     let app = Router::new()
         .route(
@@ -113,11 +110,7 @@ async fn prepare(
 
     if files.len() == 1 {
         let file = files.values().next().unwrap();
-        if let Some(text) = file
-            .preview
-            .clone()
-            .filter(|_| file.file_type.starts_with("text"))
-        {
+        if let Some(text) = file.preview.clone().filter(|_| file.file_type.starts_with("text")) {
             let mut message = Transfer::new(id, true, &info, Status::Done);
             message.text = Some(text);
             node.add_transfer(message);
@@ -132,8 +125,8 @@ async fn prepare(
     } else {
         Status::Asking
     };
-    let mut transfer = Transfer::new(id.clone(), true, &info, status)
-        .describe(files.values().map(|f| (f.file_name.as_str(), f.size)));
+    let mut transfer =
+        Transfer::new(id.clone(), true, &info, status).describe(files.values().map(|f| (f.file_name.as_str(), f.size)));
     transfer.answer = Some(answer);
     transfer.remote = Some((info.fingerprint.clone(), id.clone()));
     let cancelled = transfer.cancel.clone();
@@ -149,12 +142,7 @@ async fn prepare(
             Err(_) => {}
         }
         drop(guard);
-        if cancelled.is_cancelled()
-            || node
-                .state()
-                .transfer(&id)
-                .is_none_or(|t| t.status != Status::Active)
-        {
+        if cancelled.is_cancelled() || node.state().transfer(&id).is_none_or(|t| t.status != Status::Active) {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
@@ -185,10 +173,7 @@ async fn prepare(
         .collect();
     let response = PrepareResponse {
         session_id: id.clone(),
-        files: files
-            .iter()
-            .map(|(key, f)| (key.clone(), f.token.clone()))
-            .collect(),
+        files: files.iter().map(|(key, f)| (key.clone(), f.token.clone())).collect(),
     };
     let session = Arc::new(Session {
         files,
@@ -200,12 +185,7 @@ async fn prepare(
 }
 
 /// Ends sessions whose sender went away, then forgets them and removes partial files.
-async fn supervise(
-    node: Shared,
-    id: String,
-    session: Arc<Session>,
-    cancelled: tokio_util::sync::CancellationToken,
-) {
+async fn supervise(node: Shared, id: String, session: Arc<Session>, cancelled: tokio_util::sync::CancellationToken) {
     loop {
         tokio::select! {
             _ = cancelled.cancelled() => break,
@@ -242,9 +222,7 @@ struct FileQuery {
 impl Session {
     fn file(&self, query: &FileQuery) -> Option<&Incoming> {
         *self.active.lock().unwrap() = Instant::now();
-        self.files
-            .get(&query.file_id)
-            .filter(|f| f.token == query.token)
+        self.files.get(&query.file_id).filter(|f| f.token == query.token)
     }
 }
 
@@ -264,19 +242,12 @@ async fn offset(State(node): State<Shared>, Query(query): Query<FileQuery>) -> R
     let offset = if file.complete.load(Relaxed) {
         file.meta.size
     } else {
-        tokio::fs::metadata(&file.part)
-            .await
-            .map(|m| m.len())
-            .unwrap_or(0)
+        tokio::fs::metadata(&file.part).await.map(|m| m.len()).unwrap_or(0)
     };
     Json(Offset { offset }).into_response()
 }
 
-async fn upload(
-    State(node): State<Shared>,
-    Query(query): Query<FileQuery>,
-    body: Body,
-) -> Response {
+async fn upload(State(node): State<Shared>, Query(query): Query<FileQuery>, body: Body) -> Response {
     let Some(session) = session(&node, &query.session_id) else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -333,20 +304,14 @@ async fn receive(
         return Err(retry("Offset is past the received data"));
     }
     out.set_len(query.offset).await.map_err(disk)?;
-    out.seek(std::io::SeekFrom::Start(query.offset))
-        .await
-        .map_err(disk)?;
+    out.seek(std::io::SeekFrom::Start(query.offset)).await.map_err(disk)?;
     let mut out = BufWriter::with_capacity(1 << 20, out);
 
     let mut received = query.offset;
     let mut body = body.into_data_stream();
     let interrupted = loop {
         file.received.store(received, Relaxed);
-        let done = session
-            .files
-            .values()
-            .map(|f| f.received.load(Relaxed))
-            .sum();
+        let done = session.files.values().map(|f| f.received.load(Relaxed)).sum();
         node.update(&query.session_id, |t| t.done = done);
         *session.active.lock().unwrap() = Instant::now();
 
@@ -365,8 +330,7 @@ async fn receive(
             Ok(None) => break None,
             _ => break Some("Connection lost"),
         }
-        if !matches!(node.state().transfer(&query.session_id), Some(t) if t.status == Status::Active)
-        {
+        if !matches!(node.state().transfer(&query.session_id), Some(t) if t.status == Status::Active) {
             break Some("Cancelled");
         }
     };
@@ -383,8 +347,7 @@ async fn receive(
         let part = file.part.clone();
         let got = tokio::task::spawn_blocking(move || {
             let mut hash = Sha256::new();
-            std::io::copy(&mut std::fs::File::open(part)?, &mut hash)
-                .map(|_| crate::tls::hex(&hash.finalize()))
+            std::io::copy(&mut std::fs::File::open(part)?, &mut hash).map(|_| crate::tls::hex(&hash.finalize()))
         });
         if !got
             .await
@@ -426,11 +389,7 @@ async fn cancel(State(node): State<Shared>, Query(query): Query<CancelQuery>) ->
     if let Some(id) = id {
         let mut token = None;
         node.update(&id, |t| token = Some(t.cancel.clone()));
-        node.finish(
-            &id,
-            Status::Cancelled,
-            Some("Cancelled on the other device".into()),
-        );
+        node.finish(&id, Status::Cancelled, Some("Cancelled on the other device".into()));
         if let Some(token) = token {
             token.cancel();
         }

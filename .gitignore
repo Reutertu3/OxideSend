@@ -1,4 +1,4 @@
 /target
-/src-tauri/gen/schemas
+/dist
 keystore.properties
 *.jks

@@ -19,14 +19,10 @@ pub fn hex(bytes: &[u8]) -> String {
 
 impl Identity {
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
-        if let Some(id) = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-        {
+        if let Some(id) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
             return Ok(id);
         }
-        let made = rcgen::generate_simple_self_signed(vec!["OxideSend".into()])
-            .map_err(io::Error::other)?;
+        let made = rcgen::generate_simple_self_signed(vec!["OxideSend".into()]).map_err(io::Error::other)?;
         let id = Self {
             cert: made.cert.der().to_vec(),
             key: made.key_pair.serialize_der(),
@@ -44,8 +40,7 @@ impl Identity {
     }
 
     pub fn server_config(&self) -> Result<rustls::ServerConfig, Error> {
-        let key =
-            PrivateKeyDer::try_from(self.key.clone()).map_err(|e| Error::General(e.into()))?;
+        let key = PrivateKeyDer::try_from(self.key.clone()).map_err(|e| Error::General(e.into()))?;
         let mut config = rustls::ServerConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
@@ -62,19 +57,13 @@ fn provider() -> Arc<CryptoProvider> {
 }
 
 /// HTTP client that only talks to the holder of `fingerprint`. `None` is for discovery probes, which carry no user data.
-pub fn client(
-    fingerprint: Option<String>,
-    connect_timeout: std::time::Duration,
-) -> reqwest::Client {
+pub fn client(fingerprint: Option<String>, connect_timeout: std::time::Duration) -> reqwest::Client {
     let provider = provider();
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("ring supports the default TLS versions")
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Pinned {
-            fingerprint,
-            provider,
-        }))
+        .with_custom_certificate_verifier(Arc::new(Pinned { fingerprint, provider }))
         .with_no_client_auth();
     reqwest::Client::builder()
         .use_preconfigured_tls(config)
@@ -115,12 +104,7 @@ impl ServerCertVerifier for Pinned {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
+        verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
     }
 
     fn verify_tls13_signature(
@@ -129,17 +113,10 @@ impl ServerCertVerifier for Pinned {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
+        verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.provider.signature_verification_algorithms.supported_schemes()
     }
 }
