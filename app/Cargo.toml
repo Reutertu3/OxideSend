@@ -13,7 +13,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 dirs = "6"
-eframe = "0.37"
+# OpenGL draws the first frame in 0.1 s. eframe's default, wgpu, takes over 1 s to set up Vulkan and DirectX.
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
 gethostname = "1"
 rfd = "0.18"
 
@@ -24,6 +25,10 @@ android-activity = "0.6"
 # wgpu's default limits reject phones with basic graphics drivers; OpenGL ES runs on all of them.
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "android-game-activity", "default_fonts", "glow"] }
 jni = "0.21"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only here for its default features: window borders on GNOME, and Wayland loaded at run time.
+winit = "0.30"
 
 [build-dependencies]
 winresource = "0.1"
