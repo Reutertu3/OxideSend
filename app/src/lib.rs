@@ -2,8 +2,13 @@
 #[cfg_attr(target_os = "android", path = "android.rs")]
 #[cfg_attr(not(target_os = "android"), path = "desktop.rs")]
 mod platform;
+#[cfg(not(target_os = "android"))]
+mod share;
 mod theme;
 mod ui;
+
+#[cfg(not(target_os = "android"))]
+pub use share::hand_over;
 
 use eframe::egui;
 use oxidesend_core::{discovery, server, Config, Item, Node, Settings};
@@ -29,7 +34,10 @@ struct Device {
 /// What reaches the interface from other threads.
 #[allow(dead_code)] // Some only happen on Android, others only on a desktop.
 enum Event {
+    /// From the file picker. Empty if the user closed it.
     Picked(Vec<Picked>),
+    /// From another app, or dropped into the window.
+    Shared(Vec<Picked>),
     Notice(String),
     Text {
         tag: String,
@@ -60,6 +68,11 @@ pub fn run(options: eframe::NativeOptions) -> eframe::Result {
             let _ = CONTEXT.set(cc.egui_ctx.clone());
             let runtime = tokio::runtime::Runtime::new()?;
             let node = start(&runtime, cc.egui_ctx.clone())?;
+            #[cfg(not(target_os = "android"))]
+            {
+                share::watch(cc.egui_ctx.clone());
+                share::set_menu(node.settings().share_menu);
+            }
             Ok(Box::new(ui::App::new(runtime, node)))
         }),
     )
@@ -74,6 +87,7 @@ fn start(runtime: &tokio::runtime::Runtime, ctx: egui::Context) -> Result<Arc<No
             alias: device.alias,
             save_dir: device.downloads,
             auto_accept: false,
+            share_menu: true,
         },
         device_model: device.model,
         device_type: device.kind.into(),

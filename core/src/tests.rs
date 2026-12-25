@@ -25,6 +25,7 @@ fn node(alias: &str, auto_accept: bool) -> (Arc<Node>, Temp) {
             alias: alias.into(),
             save_dir: dir.join("in"),
             auto_accept,
+            share_menu: false,
         },
         device_model: "Test".into(),
         device_type: "desktop".into(),

@@ -1,7 +1,7 @@
 //! The one window: what to send, who is nearby, and what is moving.
 use crate::theme::{self, Icon};
 use crate::{platform, post, Event, Picked, EVENTS};
-use eframe::egui::{self, vec2, Align, Color32, Label, Layout, Margin, Rect, RichText, Stroke, UiBuilder};
+use eframe::egui::{self, vec2, Align, Color32, Label, Layout, Margin, Rect, RichText, UiBuilder};
 use oxidesend_core::{discovery, send, Item, Node, Settings, Source, Status};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -20,6 +20,7 @@ pub struct App {
     tray: Vec<Picked>,
     message: String,
     writing: bool,
+    focus_message: bool,
     /// The device that was tapped before anything was chosen. The next pick goes straight to it.
     pick_for: Option<String>,
     dialog: Option<Dialog>,
@@ -49,6 +50,7 @@ struct Rate {
 /// A copy of what one transfer shows, so drawing does not hold the lock.
 struct Row {
     id: String,
+    device: Option<String>,
     incoming: bool,
     peer: String,
     status: Status,
@@ -98,12 +100,13 @@ impl Row {
             Status::Busy => format!("{peer} is busy. Sending as soon as it's free"),
             Status::Pin => error.unwrap_or_else(|| format!("{peer} asks for a PIN")),
             Status::Active => {
-                let progress = format!("{} of {} {who}", size(self.done), size(self.total));
+                let who = format!("{} {peer}", if self.incoming { "From" } else { "To" });
+                let progress = format!("{} of {}", size(self.done), size(self.total));
                 if speed < 1.0 {
-                    return progress;
+                    return format!("{who}\n{progress}");
                 }
                 let left = time_left(self.total.saturating_sub(self.done) as f64 / speed);
-                format!("{progress}, {}/s, {left}", size(speed as u64))
+                format!("{who}\n{progress}, {}/s\n{left}", size(speed as u64))
             }
             Status::Done => {
                 let verb = if self.incoming { "Received" } else { "Sent" };
@@ -122,6 +125,15 @@ impl Row {
         }
     }
 
+    fn color(&self) -> Color32 {
+        match self.status {
+            Status::Done => theme::ENGAGED,
+            Status::Failed => theme::WARNING,
+            Status::Cancelled | Status::Declined => theme::MUTED,
+            _ => theme::CAUTION,
+        }
+    }
+
     fn action(&self) -> Option<&'static str> {
         match self.status {
             Status::Waiting | Status::Busy | Status::Active => Some("Cancel"),
@@ -131,6 +143,30 @@ impl Row {
             _ => None,
         }
     }
+}
+
+fn share(done: u64, total: u64) -> f32 {
+    if total > 0 {
+        (done as f64 / total as f64) as f32
+    } else {
+        0.0
+    }
+}
+
+/// What a device is doing with us right now, and how far along all of it is.
+fn activity(rows: &[Row], device: &str) -> Option<(String, Option<f32>)> {
+    let with = |status| {
+        rows.iter()
+            .filter(move |r| r.status == status && r.device.as_deref() == Some(device))
+    };
+    let (done, total) = with(Status::Active).fold((0, 0), |(d, t), r| (d + r.done, t + r.total));
+    if with(Status::Active).next().is_some() {
+        let share = share(done, total);
+        return Some((format!("{:.0}%", share * 100.0), Some(share)));
+    }
+    let waiting = with(Status::Waiting).next().map(|_| "Waiting");
+    let text = waiting.or(with(Status::Busy).next().map(|_| "Busy"));
+    text.map(|t| (t.into(), None))
 }
 
 fn scroll(id: &str) -> egui::ScrollArea {
@@ -151,6 +187,7 @@ impl App {
             tray: vec![],
             message: String::new(),
             writing: false,
+            focus_message: false,
             pick_for: None,
             dialog: None,
             notice: None,
@@ -171,9 +208,14 @@ impl App {
         for event in events {
             match event {
                 Event::Picked(picked) => match self.pick_for.take() {
-                    Some(to) => self.send(&to, picked),
-                    None => self.tray.extend(picked),
+                    Some(to) if !picked.is_empty() => self.send(&to, picked),
+                    _ => self.tray.extend(picked),
                 },
+                Event::Shared(shared) => {
+                    // An open picker must not send these to the device it was opened for.
+                    self.pick_for = None;
+                    self.tray.extend(shared);
+                }
                 Event::Notice(text) => {
                     self.notice = Some((text, ctx.input(|i| i.time)));
                     ctx.request_repaint_after_secs(NOTICE_SECONDS as f32 + 0.1);
@@ -197,8 +239,7 @@ impl App {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             let paths: Vec<_> = dropped.into_iter().map(|f| f.path().to_path_buf()).collect();
             if !paths.is_empty() {
-                self.pick_for = None;
-                platform::stage(paths);
+                platform::stage(paths, Event::Shared);
             }
         }
     }
@@ -325,6 +366,10 @@ impl App {
             return Err("Enter a name for this device".into());
         }
         std::fs::create_dir_all(&draft.save_dir).map_err(|e| format!("Can't save to that folder: {e}"))?;
+        #[cfg(not(target_os = "android"))]
+        if draft.share_menu != self.node.settings().share_menu {
+            crate::share::set_menu(draft.share_menu);
+        }
         self.node
             .save_settings(draft)
             .map_err(|e| format!("Could not store the settings: {e}"))
@@ -339,6 +384,10 @@ impl App {
             .iter()
             .map(|t| Row {
                 id: t.id.clone(),
+                device: match (&t.job, &t.remote) {
+                    (Some(job), _) => Some(job.to.clone()),
+                    (_, remote) => remote.as_ref().map(|(device, _)| device.clone()),
+                },
                 incoming: t.incoming,
                 peer: t.peer.clone(),
                 status: t.status,
@@ -382,16 +431,25 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
+        let alias = self.node.settings().alias;
+        let name = Label::new(theme::muted(format!("Others see you as {alias}"))).truncate();
         ui.horizontal(|ui| {
-            ui.label(theme::title("OxideSend"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(ui, Icon::Settings, "Settings").clicked() {
                     self.dialog = Some(Dialog::Settings(self.node.settings()));
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let alias = self.node.settings().alias;
-                    ui.add(Label::new(theme::muted(format!("Others see you as {alias}"))).truncate());
-                });
+                if ui.available_width() < WIDE {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(theme::title("OxideSend"));
+                        ui.add(name);
+                    });
+                } else {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(theme::title("OxideSend"));
+                        ui.add(name);
+                    });
+                }
             });
         });
     }
@@ -403,122 +461,156 @@ impl App {
             let wide = ui.available_width() > buttons + 280.0;
             let text = |ui: &mut egui::Ui| {
                 let question = format!("{} wants to send you {}", row.peer, files(row.count));
-                ui.add(Label::new(theme::strong(question).size(16.0)).wrap());
+                ui.add(Label::new(theme::strong(question).size(theme::BODY + 2.0)).wrap());
                 ui.add(Label::new(theme::muted(format!("{}, {}", row.title, size(row.total)))).truncate());
             };
-            let answer = |ui: &mut egui::Ui| {
-                if ui.add(theme::primary("Accept")).clicked() {
-                    self.node.answer(&row.id, true);
-                }
-                if ui.button("Decline").clicked() {
-                    self.node.answer(&row.id, false);
-                }
-            };
+            let mut answer = None;
             if wide {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width() - buttons);
                         text(ui);
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), answer);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(theme::primary("Accept")).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("Decline").clicked() {
+                            answer = Some(false);
+                        }
+                    });
                 });
             } else {
                 text(ui);
-                ui.horizontal(answer);
+                ui.add_space(4.0);
+                ui.columns(2, |side| {
+                    let size = vec2(side[0].available_width(), side[0].spacing().interact_size.y);
+                    if side[0].add_sized(size, egui::Button::new("Decline")).clicked() {
+                        answer = Some(false);
+                    }
+                    if side[1].add_sized(size, theme::primary("Accept")).clicked() {
+                        answer = Some(true);
+                    }
+                });
+            }
+            if let Some(yes) = answer {
+                self.node.answer(&row.id, yes);
             }
         });
     }
 
+    fn ready(&self) -> bool {
+        !self.tray.is_empty() || !self.message.trim().is_empty()
+    }
+
     fn tray(&mut self, ui: &mut egui::Ui) {
-        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
-        let mut frame = theme::panel();
-        if hovering {
-            frame = frame.stroke(Stroke::new(1.0, theme::COMMAND));
-        }
-        frame.show(ui, |ui| {
+        theme::panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let mut remove = None;
-            // Even an empty scroll area would take up space.
-            if !self.tray.is_empty() {
-                egui::ScrollArea::vertical()
-                    .id_salt("tray")
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        for (i, picked) in self.tray.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if theme::icon_button(ui, Icon::Close, &format!("Remove {}", picked.name)).clicked()
-                                    {
-                                        remove = Some(i);
-                                    }
-                                    let total = size(picked.items.iter().map(|f| f.size).sum());
-                                    let count = picked.items.len();
-                                    ui.label(theme::muted(if count == 1 {
-                                        total
-                                    } else {
-                                        format!("{}, {total}", files(count))
-                                    }));
-                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        ui.add(Label::new(&picked.name).truncate());
-                                    });
-                                });
-                            });
-                        }
-                    });
+            let ready = self.ready();
+            if ready || self.writing {
+                let title = if ready { "Ready to send" } else { "New message" };
+                theme::heading(ui, title, |ui| {
+                    if ui.add(theme::quiet("Clear")).clicked() {
+                        self.clear_tray();
+                    }
+                });
+            } else {
+                let hint = if ANDROID {
+                    "Tap a device to send it files, or prepare something first."
+                } else {
+                    "Drop files here, or click a device to send it files."
+                };
+                ui.add(Label::new(RichText::new(hint).size(theme::BODY + 2.0)).wrap());
             }
-            if let Some(i) = remove {
-                self.tray.remove(i);
-            }
+            self.tray_items(ui);
             if ANDROID && !self.message.is_empty() {
                 theme::well().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(Label::new(&self.message).wrap());
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        ui.add(Label::new(&self.message).wrap());
+                    });
                 });
             } else if self.writing {
                 let edit = egui::TextEdit::multiline(&mut self.message).hint_text("Type or paste a message");
-                ui.add(
-                    edit.desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(12, 10)),
-                );
+                let edit = edit
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .margin(Margin::symmetric(12, 10));
+                let edit = ui.add(edit);
+                if self.focus_message {
+                    self.focus_message = false;
+                    edit.request_focus();
+                }
             }
-            let ready = !self.tray.is_empty() || !self.message.trim().is_empty();
-            let hint = match (ready, ANDROID) {
-                (true, _) => "Now pick a device to send to.",
-                (false, true) => "Tap a device to send it files, or prepare something first.",
-                (false, false) => "Drop files here, or click a device to send it files.",
-            };
-            ui.label(RichText::new(hint).size(16.0));
+            if ready {
+                let next = if self.node.state().devices.is_empty() {
+                    "It can go out as soon as a device shows up below."
+                } else if ANDROID {
+                    "Tap a device below to send it."
+                } else {
+                    "Click a device below to send it."
+                };
+                ui.add(Label::new(theme::muted(next)).wrap());
+            }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose files").clicked() {
+                if ui.button(if ready { "Add files" } else { "Choose files" }).clicked() {
                     self.pick(None);
                 }
                 #[cfg(not(target_os = "android"))]
-                if ui.button("Choose folder").clicked() {
-                    self.pick_for = None;
-                    platform::pick_folder(|path| platform::stage(vec![path]));
+                if ui.button(if ready { "Add folder" } else { "Choose folder" }).clicked() {
+                    platform::pick_folder(|path| platform::stage(vec![path], Event::Shared));
                 }
-                let write = if ANDROID && !self.message.is_empty() {
-                    "Edit message"
-                } else {
-                    "Write message"
+                let write = match (ANDROID, self.message.is_empty()) {
+                    (true, false) => "Edit message",
+                    _ => "Write message",
                 };
-                if ui.button(write).clicked() {
+                if (ANDROID || !self.writing) && ui.button(write).clicked() {
                     if ANDROID {
                         let message = self.message.clone();
                         self.ask("message", "Message", &message);
                     } else {
                         self.writing = true;
+                        self.focus_message = true;
                     }
-                }
-                if (ready || self.writing) && ui.add(theme::quiet("Clear")).clicked() {
-                    self.clear_tray();
                 }
             });
         });
     }
 
-    fn nearby(&mut self, ui: &mut egui::Ui) {
+    fn tray_items(&mut self, ui: &mut egui::Ui) {
+        // Even an empty scroll area would take up space.
+        if self.tray.is_empty() {
+            return;
+        }
+        let mut remove = None;
+        let list = egui::ScrollArea::vertical().id_salt("tray").max_height(180.0);
+        list.show(ui, |ui| {
+            for (i, picked) in self.tray.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::icon_button(ui, Icon::Close, &format!("Remove {}", picked.name)).clicked() {
+                            remove = Some(i);
+                        }
+                        let total = size(picked.items.iter().map(|f| f.size).sum());
+                        let count = picked.items.len();
+                        ui.label(theme::muted(if count == 1 {
+                            total
+                        } else {
+                            format!("{}, {total}", files(count))
+                        }));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(Label::new(&picked.name).truncate());
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(i) = remove {
+            self.tray.remove(i);
+        }
+    }
+
+    fn nearby(&mut self, ui: &mut egui::Ui, rows: &[Row]) {
         theme::heading(ui, "Nearby", |ui| {
             if ui.add(theme::quiet("Add by address")).clicked() {
                 self.ask("address", "IP address of the other device", "");
@@ -532,16 +624,26 @@ impl App {
         let mut devices: Vec<_> = self.node.state().devices.values().cloned().collect();
         devices.sort_by_key(|d| (d.info.alias.to_lowercase(), d.info.fingerprint.clone()));
         if devices.is_empty() {
-            let text = "Looking for devices. Open OxideSend or LocalSend on another device in this network.";
+            ui.label("Looking for devices");
+            let text = "Open OxideSend or LocalSend on the other device. Both need to be on the same network.";
             ui.add(Label::new(theme::muted(text)).wrap());
+            return;
         }
         ui.horizontal_wrapped(|ui| {
             for device in devices {
                 let info = &device.info;
                 let ip = device.ip.to_string();
-                let detail = info.device_model.as_deref().filter(|m| *m != info.alias).unwrap_or(&ip);
-                let kind = info.device_type.as_deref();
-                if theme::device(ui, &info.fingerprint, &info.alias, detail, kind).clicked() {
+                let model = info.device_model.as_deref().filter(|m| *m != info.alias).unwrap_or(&ip);
+                let activity = activity(rows, &info.fingerprint);
+                let look = theme::Device {
+                    id: &info.fingerprint,
+                    name: &info.alias,
+                    detail: activity.as_ref().map_or(model, |(text, _)| text),
+                    kind: info.device_type.as_deref(),
+                    target: self.ready(),
+                    progress: activity.as_ref().and_then(|(_, share)| *share),
+                };
+                if theme::device(ui, &look).clicked() {
                     self.tapped(&info.fingerprint);
                 }
             }
@@ -553,8 +655,8 @@ impl App {
             if rows.iter().any(|r| r.status.finished()) && ui.add(theme::quiet("Clear finished")).clicked() {
                 self.node.clear_finished();
             }
-            #[cfg(not(target_os = "android"))]
-            if ui.add(theme::quiet("Open folder")).clicked() {
+            let open = if ANDROID { "Downloads" } else { "Open folder" };
+            if ui.add(theme::quiet(open)).clicked() {
                 self.report(platform::show_folder(&self.node.settings().save_dir));
             }
         });
@@ -576,6 +678,8 @@ impl App {
     fn transfer(&mut self, ui: &mut egui::Ui, row: &Row) {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
+            let failed = matches!(row.status, Status::Failed | Status::Declined | Status::Cancelled);
+            theme::badge(ui, row.incoming, row.color(), failed);
             let button = row.action().map_or(0.0, |text| theme::button_width(ui, text) + 8.0);
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - button);
@@ -594,14 +698,7 @@ impl App {
         });
         if row.status == Status::Active {
             ui.add_space(4.0);
-            theme::progress(
-                ui,
-                if row.total > 0 {
-                    (row.done as f64 / row.total as f64) as f32
-                } else {
-                    0.0
-                },
-            );
+            theme::progress(ui, share(row.done, row.total));
         }
         if let Some(text) = &row.text {
             theme::well().show(ui, |ui| {
@@ -619,12 +716,14 @@ impl App {
             scroll("all").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 self.tray(ui);
-                self.nearby(ui);
-                theme::panel().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    self.transfers_heading(ui, rows);
-                    self.transfers(ui, rows);
-                });
+                self.nearby(ui, rows);
+                if rows.iter().any(|r| r.status != Status::Asking) {
+                    theme::panel().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.transfers_heading(ui, rows);
+                        self.transfers(ui, rows);
+                    });
+                }
             });
             return;
         }
@@ -635,7 +734,7 @@ impl App {
             scroll("left").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 self.tray(ui);
-                self.nearby(ui);
+                self.nearby(ui, rows);
             });
         });
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
@@ -742,8 +841,10 @@ fn settings(ui: &mut egui::Ui, draft: &mut Settings, node: &Node) {
     }
 
     ui.checkbox(&mut draft.auto_accept, "Accept files without asking");
-    let small = |ui: &mut egui::Ui, text: String| ui.add(Label::new(theme::muted(text).size(12.0)).wrap());
+    let small = |ui: &mut egui::Ui, text: String| ui.add(Label::new(theme::muted(text).size(theme::SMALL)).wrap());
     small(ui, "Anyone on your network can then save files to this device.".into());
+    #[cfg(not(target_os = "android"))]
+    ui.checkbox(&mut draft.share_menu, "Show OxideSend in the file manager's menu");
 
     let addresses: Vec<_> = discovery::interfaces()
         .iter()
@@ -795,6 +896,9 @@ impl eframe::App for App {
             self.body(ui, &rows);
         });
         self.dialogs(&ctx);
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            theme::drop_target(&ctx);
+        }
         self.show_notice(&ctx, bottom);
     }
 }

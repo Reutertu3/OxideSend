@@ -3,6 +3,9 @@
 #[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
     use eframe::egui::ViewportBuilder;
+    if oxidesend_app::hand_over() {
+        return Ok(());
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     oxidesend_app::run(eframe::NativeOptions {
         viewport: ViewportBuilder::default()

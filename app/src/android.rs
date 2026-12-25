@@ -3,7 +3,7 @@ use crate::{post, Device, Event, Picked};
 use android_activity::AndroidApp;
 use eframe::egui;
 use jni::objects::{JLongArray, JObject, JObjectArray, JString, JValue};
-use jni::sys::jint;
+use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use oxidesend_core::{Item, Source};
 use std::fs::File;
@@ -78,6 +78,12 @@ pub fn copy(_: &egui::Context, text: &str) -> Result<(), String> {
     })
 }
 
+/// Received files are in Downloads, and Android has its own app for that.
+pub fn show_folder(_: &std::path::Path) -> Result<(), String> {
+    with_activity(|env, activity| env.call_method(activity, "showDownloads", "()V", &[]).map(drop))
+        .map_err(|_| "This phone has no app that shows downloads".into())
+}
+
 pub fn leave() -> Result<(), String> {
     with_activity(|env, activity| env.call_method(activity, "leave", "()V", &[]).map(drop))
 }
@@ -110,6 +116,7 @@ extern "system" fn Java_io_github_reutertu3_oxidesend_MainActivity_onFiles(
     uris: JObjectArray,
     names: JObjectArray,
     sizes: JLongArray,
+    shared: jboolean,
 ) {
     let mut read = || -> jni::errors::Result<Vec<(String, String, i64)>> {
         let mut size = vec![0; env.get_array_length(&uris)? as usize];
@@ -146,7 +153,12 @@ extern "system" fn Java_io_github_reutertu3_oxidesend_MainActivity_onFiles(
             size: size as u64,
         }],
     });
-    post(Event::Picked(picked.collect()));
+    let picked = picked.collect();
+    post(if shared != 0 {
+        Event::Shared(picked)
+    } else {
+        Event::Picked(picked)
+    });
 }
 
 #[no_mangle]

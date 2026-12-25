@@ -29,6 +29,9 @@ const TINTS: [Color32; 5] = [
 const RADIUS_PANEL: u8 = 14;
 const RADIUS_CONTROL: u8 = 8;
 const CONTROL_HEIGHT: f32 = if cfg!(target_os = "android") { 44.0 } else { 34.0 };
+/// Phones are read at arm's length.
+pub const BODY: f32 = if cfg!(target_os = "android") { 16.0 } else { 14.0 };
+pub const SMALL: f32 = if cfg!(target_os = "android") { 13.0 } else { 12.0 };
 const PADDING: Vec2 = vec2(14.0, 6.0);
 
 fn cream(alpha: f32) -> Color32 {
@@ -58,11 +61,11 @@ pub fn install(ctx: &egui::Context) {
 
     ctx.all_styles_mut(|style| {
         style.text_styles = [
-            (TextStyle::Small, FontId::proportional(12.0)),
-            (TextStyle::Body, FontId::proportional(14.0)),
-            (TextStyle::Button, FontId::proportional(14.0)),
-            (TextStyle::Heading, FontId::new(18.0, bold())),
-            (TextStyle::Monospace, FontId::monospace(14.0)),
+            (TextStyle::Small, FontId::proportional(SMALL)),
+            (TextStyle::Body, FontId::proportional(BODY)),
+            (TextStyle::Button, FontId::proportional(BODY)),
+            (TextStyle::Heading, FontId::new(BODY + 4.0, bold())),
+            (TextStyle::Monospace, FontId::monospace(BODY)),
         ]
         .into();
         style.animation_time = 0.08;
@@ -206,6 +209,32 @@ fn glow(center: Pos2, radius: Vec2, color: Color32, strength: f32) -> Mesh {
 }
 
 /// Rust, amber, olive: commanded, under way, arrived. The tip's colour tells how far along it is.
+const RAMP: [(f32, Color32); 3] = [(0.0, COMMAND_FILL), (0.6, CAUTION), (1.0, ENGAGED)];
+
+fn ramp(at: f32) -> Color32 {
+    let [(_, a), (middle, b), (_, c)] = RAMP;
+    if at < middle {
+        a.lerp_to_gamma(b, at / middle)
+    } else {
+        b.lerp_to_gamma(c, (at - middle) / (1.0 - middle))
+    }
+}
+
+/// The same colours around a device, clockwise from the top.
+fn gauge(painter: &egui::Painter, center: Pos2, radius: f32, done: f32) {
+    const STEPS: usize = 90;
+    painter.circle_stroke(center, radius, Stroke::new(4.0, Color32::from_black_alpha(100)));
+    let at = |step: usize| {
+        let t = step as f32 / STEPS as f32;
+        center + Vec2::angled((t - 0.25) * std::f32::consts::TAU) * radius
+    };
+    for step in 0..(done * STEPS as f32).round() as usize {
+        let stroke = Stroke::new(4.0, ramp(step as f32 / STEPS as f32));
+        // Each piece overlaps the next, which hides the joints.
+        painter.line_segment([at(step), at(step + 1) + (at(step + 1) - at(step)) * 0.2], stroke);
+    }
+}
+
 pub fn progress(ui: &mut egui::Ui, done: f32) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::hover());
     response.widget_info(|| {
@@ -213,15 +242,14 @@ pub fn progress(ui: &mut egui::Ui, done: f32) {
         egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label)
     });
     ui.painter().rect_filled(rect, 2.0, Color32::from_black_alpha(100));
-    let stops = [(0.0, COMMAND_FILL), (0.6, CAUTION), (1.0, ENGAGED)];
     let mut mesh = Mesh::default();
-    for pair in stops.windows(2) {
-        let ((from, a), (to, b)) = (pair[0], pair[1]);
+    for pair in RAMP.windows(2) {
+        let ((from, a), (to, _)) = (pair[0], pair[1]);
         if done <= from {
             break;
         }
         let end = done.min(to);
-        let tip = a.lerp_to_gamma(b, (end - from) / (to - from));
+        let tip = ramp(end);
         let base = mesh.vertices.len() as u32;
         for (x, color) in [(from, a), (end, tip)] {
             let x = rect.left() + rect.width() * x;
@@ -234,11 +262,21 @@ pub fn progress(ui: &mut egui::Ui, done: f32) {
     ui.painter().add(mesh);
 }
 
-/// Width of one device in the grid.
-pub const DEVICE: Vec2 = vec2(112.0, 136.0);
+const DEVICE: Vec2 = vec2(if cfg!(target_os = "android") { 120.0 } else { 112.0 }, 142.0);
 
-/// A device as a round instrument in its own tint.
-pub fn device(ui: &mut egui::Ui, id: &str, name: &str, detail: &str, kind: Option<&str>) -> egui::Response {
+pub struct Device<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub detail: &'a str,
+    pub kind: Option<&'a str>,
+    /// Something is waiting to be sent, so this is what to press next.
+    pub target: bool,
+    pub progress: Option<f32>,
+}
+
+/// A device as a round instrument in its own tint, with a gauge while files are moving.
+pub fn device(ui: &mut egui::Ui, device: &Device) -> egui::Response {
+    let Device { id, name, detail, .. } = *device;
     let (rect, response) = ui.allocate_exact_size(DEVICE, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Send to {name}, {detail}")));
     if response.hovered() || response.has_focus() {
@@ -253,11 +291,16 @@ pub fn device(ui: &mut egui::Ui, id: &str, name: &str, detail: &str, kind: Optio
     let painter = ui.painter_at(rect);
     let center = pos2(rect.center().x, rect.top() + 46.0);
     let edge = Stroke::new(2.0, tint.lerp_to_gamma(TEXT, 0.4));
-    painter.circle(center, 35.0, SURFACE.lerp_to_gamma(tint, 0.7), edge);
-    symbol(&painter, center, kind);
+    painter.circle(center, 34.0, SURFACE.lerp_to_gamma(tint, 0.7), edge);
+    if let Some(done) = device.progress {
+        gauge(&painter, center, 41.0, done);
+    } else if device.target {
+        painter.circle_stroke(center, 41.0, Stroke::new(2.0, COMMAND));
+    }
+    symbol(&painter, center, device.kind);
     for (y, text, font, color) in [
-        (90.0, name, FontId::new(14.0, bold()), TEXT),
-        (111.0, detail, FontId::proportional(12.0), MUTED),
+        (94.0, name, FontId::new(BODY, bold()), TEXT),
+        (117.0, detail, FontId::proportional(SMALL), MUTED),
     ] {
         let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 8.0);
@@ -294,6 +337,41 @@ fn symbol(painter: &egui::Painter, center: Pos2, kind: Option<&str>) {
             painter.hline(center.x - 5.0..=center.x + 5.0, center.y + 11.0, line);
         }
     }
+}
+
+/// Direction and result at a glance: up is sent, down is received, a cross did not arrive.
+pub fn badge(ui: &mut egui::Ui, incoming: bool, color: Color32, failed: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
+    let (painter, c) = (ui.painter(), rect.center());
+    painter.circle(
+        c,
+        14.0,
+        color.gamma_multiply(0.16),
+        Stroke::new(1.0, color.gamma_multiply(0.6)),
+    );
+    let line = Stroke::new(1.8, color);
+    if failed {
+        for x in [-4.0, 4.0] {
+            painter.line_segment([c + vec2(-x, -4.0), c + vec2(x, 4.0)], line);
+        }
+        return;
+    }
+    let tip = if incoming { 6.0 } else { -6.0 };
+    painter.vline(c.x, c.y - 6.0..=c.y + 6.0, line);
+    for x in [-4.5, 4.5] {
+        painter.line_segment([c + vec2(0.0, tip), c + vec2(x, tip * 0.25)], line);
+    }
+}
+
+/// Covers the window while files hover over it: all of it takes them.
+pub fn drop_target(ctx: &egui::Context) {
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+    let area = ctx.content_rect();
+    painter.rect_filled(area, 0.0, Color32::from_black_alpha(150));
+    let edge = Stroke::new(2.0, COMMAND);
+    painter.rect_stroke(area.shrink(16.0), RADIUS_PANEL, edge, StrokeKind::Inside);
+    let font = FontId::new(22.0, bold());
+    painter.text(area.center(), egui::Align2::CENTER_CENTER, "Drop to add", font, TEXT);
 }
 
 #[derive(Clone, Copy)]
@@ -334,7 +412,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str) -> egui::Response 
 /// Text on the left, buttons on the right. `right` is laid out from the right edge.
 pub fn heading(ui: &mut egui::Ui, text: &str, right: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.label(strong(text).size(15.0));
+        ui.label(strong(text).size(BODY + 1.0));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), right);
     });
 }

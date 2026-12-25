@@ -1,6 +1,6 @@
 [package]
 name = "oxidesend"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [lib]
@@ -25,6 +25,9 @@ android-activity = "0.6"
 # wgpu's default limits reject phones with basic graphics drivers; OpenGL ES runs on all of them.
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "android-game-activity", "default_fonts", "glow"] }
 jni = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Only here for its default features: window borders on GNOME, and Wayland loaded at run time.

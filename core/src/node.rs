@@ -22,6 +22,13 @@ pub struct Settings {
     pub alias: String,
     pub save_dir: PathBuf,
     pub auto_accept: bool,
+    /// Whether file managers offer OxideSend. Android always does.
+    #[serde(default = "yes")]
+    pub share_menu: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

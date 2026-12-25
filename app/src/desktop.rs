@@ -22,7 +22,7 @@ pub fn open(path: &str) -> std::io::Result<std::fs::File> {
 }
 
 /// Lists files and folders in the background, because a folder can be large.
-pub fn stage(paths: Vec<PathBuf>) {
+pub fn stage(paths: Vec<PathBuf>, event: fn(Vec<Picked>) -> Event) {
     std::thread::spawn(move || {
         let list = |path: &PathBuf| {
             let items = files::expand(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -34,7 +34,7 @@ pub fn stage(paths: Vec<PathBuf>) {
             Ok(Picked { name, items })
         };
         match paths.iter().map(list).collect::<Result<Vec<_>, String>>() {
-            Ok(picked) => post(Event::Picked(picked)),
+            Ok(picked) => post(event(picked)),
             Err(e) => post(Event::Notice(e)),
         }
     });
@@ -42,9 +42,8 @@ pub fn stage(paths: Vec<PathBuf>) {
 
 pub fn pick_files() -> Result<(), String> {
     std::thread::spawn(|| {
-        if let Some(paths) = rfd::FileDialog::new().pick_files() {
-            stage(paths);
-        }
+        let paths = rfd::FileDialog::new().pick_files().unwrap_or_default();
+        stage(paths, Event::Picked);
     });
     Ok(())
 }

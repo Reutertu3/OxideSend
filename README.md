@@ -18,6 +18,14 @@ Every push builds these under *Actions*; version tags publish them under *Releas
 | Windows | `OxideSend-windows-x86_64-portable.exe` (one file, nothing to install) |
 | Android 11+ | `OxideSend-android.apk` |
 
+## Sending from other apps
+
+- **Android:** pick OxideSend in any app's share sheet, for photos, videos, files, links and text.
+- **Windows:** right-click files or folders, then *Send to > OxideSend*. On Windows 11 this is under *Show more options*.
+- **Linux:** the right-click menu of Nautilus (*Scripts*), Dolphin, Thunar (*Send To*) and Nemo.
+
+OxideSend adds itself to the menu each time it starts, so the entry follows the file when you move it. You can turn that off in its settings.
+
 If devices don't find each other, allow OxideSend through the firewall (TCP and UDP port 53317), or use *Add by address*.
 
 ## Releasing

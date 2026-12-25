@@ -2,6 +2,7 @@ package io.github.reutertu3.oxidesend
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -22,7 +23,7 @@ import kotlin.system.exitProcess
 /** The interface is drawn in Rust. This class offers it the parts only Android can do. */
 class MainActivity : GameActivity() {
   // Implemented in app/src/android.rs, which also calls the public functions below.
-  private external fun onFiles(uris: Array<String>, names: Array<String>, sizes: LongArray)
+  private external fun onFiles(uris: Array<String>, names: Array<String>, sizes: LongArray, shared: Boolean)
   private external fun onText(tag: String, value: String)
   private external fun onBack()
   private external fun onInsets(left: Int, top: Int, right: Int, bottom: Int)
@@ -40,6 +41,31 @@ class MainActivity : GameActivity() {
     // Android drops multicast packets, and with them device discovery, unless an app holds this lock.
     multicast = applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("oxidesend")
     multicast.acquire()
+    if (savedInstanceState == null) receive(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    receive(intent)
+  }
+
+  /** Takes what another app shares. */
+  @Suppress("DEPRECATION") // The replacements need Android 13.
+  private fun receive(intent: Intent) {
+    // Reopening the app from the recents list repeats the old intent.
+    if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+    val shared = when (intent.action) {
+      Intent.ACTION_SEND -> listOf(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+      Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+      else -> return
+    }
+    // Any app can start this. A file: address could make us send our own private key.
+    val uris = shared.filterNotNull().filter { it.scheme == "content" }
+    if (uris.isNotEmpty()) {
+      report(uris, true)
+    } else {
+      intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { onText("message", it.toString()) }
+    }
   }
 
   // The Rust event loop runs once per process and does not stop on request. Waiting for it, as
@@ -55,6 +81,8 @@ class MainActivity : GameActivity() {
     if (event.action == KeyEvent.ACTION_UP) onBack()
     return true
   }
+
+  fun showDownloads() = startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
 
   fun leave() = runOnUiThread { moveTaskToBack(true) }
 
@@ -83,13 +111,18 @@ class MainActivity : GameActivity() {
       clip != null -> List(clip.itemCount) { clip.getItemAt(it).uri }
       else -> listOfNotNull(data.data)
     }
-    // Asking for names and sizes can be slow for files in the cloud.
+    report(uris, false)
+  }
+
+  /** Asks for names and sizes, which can be slow for files in the cloud. */
+  private fun report(uris: List<Uri>, shared: Boolean) {
     thread {
       val files = uris.map(::describe)
       onFiles(
         uris.map(Uri::toString).toTypedArray(),
         files.map { it.first }.toTypedArray(),
         files.map { it.second }.toLongArray(),
+        shared,
       )
     }
   }
@@ -98,11 +131,16 @@ class MainActivity : GameActivity() {
     var name = uri.lastPathSegment ?: "file"
     var size = -1L
     val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-    contentResolver.query(uri, columns, null, null, null)?.use {
-      if (it.moveToFirst()) {
-        name = it.getString(0) ?: name
-        if (!it.isNull(1)) size = it.getLong(1)
+    try {
+      contentResolver.query(uri, columns, null, null, null)?.use {
+        if (it.moveToFirst()) {
+          name = it.getString(0) ?: name
+          if (!it.isNull(1)) size = it.getLong(1)
+        }
       }
+      if (size < 0) contentResolver.openFileDescriptor(uri, "r")?.use { size = it.statSize }
+    } catch (_: Exception) {
+      // Another app answers here, and it may fail in any way. The size stays unknown, which the user is told.
     }
     return name to size
   }
