@@ -67,13 +67,13 @@ impl ksni::Tray for Tray {
 }
 
 /// Some desktops, such as plain GNOME, have no tray. The window then minimizes as usual.
-pub fn tray(runtime: &tokio::runtime::Runtime) {
+pub fn tray(runtime: &tokio::runtime::Runtime) -> tokio::task::JoinHandle<()> {
     runtime.spawn(async {
         if let Ok(_handle) = Tray.spawn().await {
             TRAY.store(true, Relaxed);
             std::future::pending::<()>().await;
         }
-    });
+    })
 }
 
 /// Returns when the window is wanted again, or the app should end.
