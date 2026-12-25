@@ -26,6 +26,13 @@ Every push builds these under *Actions*; version tags publish them under *Releas
 
 OxideSend adds itself to the menu each time it starts, so the entry follows the file when you move it. You can turn that off in its settings.
 
+## In the background
+
+OxideSend shows a notification for requests, messages and received files whenever you aren't looking at it. You can accept or decline right there.
+
+- **Windows and Linux:** minimizing the window moves it to the system tray, where OxideSend keeps receiving. Closing the window quits. On Linux there is also a button for it next to the settings, because Wayland doesn't tell apps when they are minimized. Desktops without a tray, such as GNOME without the AppIndicator extension, minimize as usual.
+- **Android:** OxideSend keeps receiving until you swipe it away from the recent apps. Android shows a permanent notification for this; you can turn it off in OxideSend's settings.
+
 If devices don't find each other, allow OxideSend through the firewall (TCP and UDP port 53317), or use *Add by address*.
 
 ## Releasing
@@ -44,7 +51,7 @@ Keep a backup of the keystore. If it is lost, users have to uninstall the app be
 
 - `core/`: protocol, discovery and transfers. No interface code.
 - `app/`: the interface, drawn with [egui](https://github.com/emilk/egui) on every system. There is no web view.
-- `android/`: the small Kotlin part that offers Android's file picker, text dialog and background service to the app.
+- `android/`: the small Kotlin part that offers Android's file picker, text dialog, notifications and background service to the app.
 - `packaging/`: scripts that build the AppImage and the APK into `dist/`.
 
 `cargo run -p oxidesend` starts the app, `cargo test --workspace` runs the tests.

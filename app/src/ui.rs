@@ -2,7 +2,7 @@
 use crate::theme::{self, Icon};
 use crate::{platform, post, Event, Picked, EVENTS};
 use eframe::egui::{self, vec2, Align, Color32, Label, Layout, Margin, Rect, RichText, UiBuilder};
-use oxidesend_core::{discovery, send, Item, Node, Settings, Source, Status};
+use oxidesend_core::{discovery, send, Item, Node, Settings, Source, Status, Transfer};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -28,6 +28,15 @@ pub struct App {
     rates: HashMap<String, Rate>,
     scanning: Arc<AtomicBool>,
     insets: [f32; 4],
+    /// Where the window was, for when it comes back from the tray.
+    place: Place,
+}
+
+#[derive(Default)]
+struct Place {
+    corner: Option<egui::Pos2>,
+    size: Option<egui::Vec2>,
+    maximized: bool,
 }
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -81,11 +90,19 @@ fn time_left(seconds: f64) -> String {
     }
 }
 
-fn files(count: usize) -> String {
+pub fn files(count: usize) -> String {
     if count == 1 {
         "1 file".into()
     } else {
         format!("{count} files")
+    }
+}
+
+pub fn title(t: &Transfer) -> String {
+    match (&t.text, t.names.first()) {
+        (Some(_), _) => "Message".into(),
+        (None, Some(name)) if t.count > 1 => format!("{name} and {} more", t.count - 1),
+        (None, name) => name.cloned().unwrap_or_default(),
     }
 }
 
@@ -194,6 +211,38 @@ impl App {
             rates: HashMap::new(),
             scanning: Arc::default(),
             insets: [0.0; 4],
+            place: Place::default(),
+        }
+    }
+
+    /// Prepares for a new window, whose clock starts at zero.
+    pub fn reopen(&mut self, mut window: egui::ViewportBuilder) -> egui::ViewportBuilder {
+        self.notice = None;
+        self.rates.clear();
+        if let Some(size) = self.place.size {
+            window = window.with_inner_size(size).with_maximized(self.place.maximized);
+        }
+        if let Some(corner) = self.place.corner {
+            window = window.with_position(corner);
+        }
+        window
+    }
+
+    /// Runs even while the window is minimized.
+    fn follow_window(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_os = "android"))]
+        crate::set_focused(ctx.input(|i| i.focused));
+        let window = ctx.input(|i| i.viewport().clone());
+        if window.minimized == Some(true) {
+            if crate::TRAY.load(Relaxed) && !crate::HIDDEN.load(Relaxed) {
+                crate::hide();
+            }
+            return;
+        }
+        self.place.maximized = window.maximized == Some(true);
+        if !self.place.maximized {
+            self.place.corner = window.outer_rect.map(|r| r.min);
+            self.place.size = window.inner_rect.map(|r| r.size());
         }
     }
 
@@ -391,11 +440,7 @@ impl App {
                 incoming: t.incoming,
                 peer: t.peer.clone(),
                 status: t.status,
-                title: match (&t.text, t.names.first()) {
-                    (Some(_), _) => "Message".into(),
-                    (None, Some(name)) if t.count > 1 => format!("{name} and {} more", t.count - 1),
-                    (None, name) => name.cloned().unwrap_or_default(),
-                },
+                title: title(t),
                 count: t.count,
                 total: t.total,
                 done: t.done,
@@ -437,6 +482,13 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(ui, Icon::Settings, "Settings").clicked() {
                     self.dialog = Some(Dialog::Settings(self.node.settings()));
+                }
+                // Wayland doesn't tell apps that they were minimized, so Linux gets its own button.
+                if cfg!(target_os = "linux")
+                    && crate::TRAY.load(Relaxed)
+                    && theme::icon_button(ui, Icon::Hide, "Hide in the tray").clicked()
+                {
+                    crate::hide();
                 }
                 if ui.available_width() < WIDE {
                     ui.vertical(|ui| {
@@ -845,6 +897,11 @@ fn settings(ui: &mut egui::Ui, draft: &mut Settings, node: &Node) {
     small(ui, "Anyone on your network can then save files to this device.".into());
     #[cfg(not(target_os = "android"))]
     ui.checkbox(&mut draft.share_menu, "Show OxideSend in the file manager's menu");
+    #[cfg(target_os = "android")]
+    {
+        ui.checkbox(&mut draft.background, "Keep receiving in the background");
+        small(ui, "Android shows a permanent notification for this.".into());
+    }
 
     let addresses: Vec<_> = discovery::interfaces()
         .iter()
@@ -862,8 +919,21 @@ fn settings(ui: &mut egui::Ui, draft: &mut Settings, node: &Node) {
     }
 }
 
-impl eframe::App for App {
+/// The app outlives its window.
+pub struct Window<'a>(pub &'a mut App);
+
+impl eframe::App for Window<'_> {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.0.follow_window(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.0.show(ui);
+    }
+}
+
+impl App {
+    fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
         theme::backdrop(ui.painter(), ctx.content_rect());

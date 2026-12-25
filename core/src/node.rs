@@ -25,6 +25,9 @@ pub struct Settings {
     /// Whether file managers offer OxideSend. Android always does.
     #[serde(default = "yes")]
     pub share_menu: bool,
+    /// Whether Android keeps the app running when it is not on screen. Desktops always do.
+    #[serde(default = "yes")]
+    pub background: bool,
 }
 
 fn yes() -> bool {

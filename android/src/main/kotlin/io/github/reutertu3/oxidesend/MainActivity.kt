@@ -1,13 +1,20 @@
 package io.github.reutertu3.oxidesend
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -27,8 +34,10 @@ class MainActivity : GameActivity() {
   private external fun onText(tag: String, value: String)
   private external fun onBack()
   private external fun onInsets(left: Int, top: Int, right: Int, bottom: Int)
+  private external fun onVisible(visible: Boolean)
 
   private lateinit var multicast: WifiManager.MulticastLock
+  private val notifications by lazy { getSystemService(NotificationManager::class.java) }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -42,6 +51,22 @@ class MainActivity : GameActivity() {
     multicast = applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("oxidesend")
     multicast.acquire()
     if (savedInstanceState == null) receive(intent)
+    // Left over from a process that ended, so nobody could answer them.
+    notifications.cancelAll()
+    notifications.createNotificationChannel(
+      NotificationChannel("news", "Requests and messages", NotificationManager.IMPORTANCE_HIGH),
+    )
+    if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    onVisible(true)
+  }
+
+  override fun onPause() {
+    onVisible(false)
+    super.onPause()
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -72,6 +97,7 @@ class MainActivity : GameActivity() {
   // super.onDestroy() does, would freeze the app. Android starts a fresh process when needed.
   @SuppressLint("MissingSuperCall")
   override fun onDestroy() {
+    notifications.cancelAll()
     exitProcess(0)
   }
 
@@ -87,10 +113,32 @@ class MainActivity : GameActivity() {
   fun leave() = runOnUiThread { moveTaskToBack(true) }
 
   /** Throws when the app is in the background, where Android forbids starting a service. */
-  fun setBusy(busy: Boolean) {
-    val service = Intent(this, TransferService::class.java)
-    if (busy) startService(service) else stopService(service)
+  fun setService(background: Boolean, busy: Boolean) {
+    val service = Intent(this, TransferService::class.java).putExtra("busy", busy)
+    if (background || busy) startService(service) else stopService(service)
   }
+
+  fun showNote(id: String, title: String, body: String, ask: Boolean) {
+    val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    val note = Notification.Builder(this, "news")
+      .setSmallIcon(android.R.drawable.stat_sys_download_done)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setStyle(Notification.BigTextStyle().bigText(body))
+      .setContentIntent(open)
+      .setAutoCancel(true)
+    if (ask) note.addAction(answer("decline", "Decline", id)).addAction(answer("accept", "Accept", id))
+    notifications.notify(id, NEWS, note.build())
+  }
+
+  private fun answer(action: String, label: String, id: String): Notification.Action {
+    // The address makes it a different PendingIntent for each request.
+    val intent = Intent(action, Uri.fromParts("transfer", id, null), this, AnswerReceiver::class.java)
+    val pending = PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    return Notification.Action.Builder(null as Icon?, label, pending).build()
+  }
+
+  fun hideNote(id: String) = notifications.cancel(id, NEWS)
 
   fun copyText(text: String) =
     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OxideSend", text))
@@ -182,8 +230,13 @@ class MainActivity : GameActivity() {
   }
 
   companion object {
+    /** The number of all notifications about transfers. Their ids tell them apart. */
+    const val NEWS = 2
+
     init {
       System.loadLibrary("oxidesend_app")
     }
+
+    @JvmStatic external fun onAnswer(id: String, accept: Boolean)
   }
 }

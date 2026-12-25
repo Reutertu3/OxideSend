@@ -4,6 +4,16 @@ use eframe::egui;
 use oxidesend_core::files;
 use std::path::PathBuf;
 
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(windows), path = "linux.rs")]
+mod system;
+pub use system::{clear_notes, hide_note, show_note, tray, wait};
+
+/// For text inside XML or a notification's markup.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 pub fn device() -> Result<Device, String> {
     let home = dirs::home_dir().ok_or("This user has no home folder")?;
     Ok(Device {

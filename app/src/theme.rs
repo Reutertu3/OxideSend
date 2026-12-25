@@ -377,6 +377,7 @@ pub fn drop_target(ctx: &egui::Context) {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Close,
+    Hide,
     Settings,
 }
 
@@ -396,6 +397,14 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str) -> egui::Response 
             for x in [-5.0, 5.0] {
                 painter.line_segment([c + vec2(-x, -5.0), c + vec2(x, 5.0)], line);
             }
+        }
+        Icon::Hide => {
+            painter.rect(rect, RADIUS_CONTROL, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);
+            painter.vline(c.x, c.y - 8.0..=c.y + 2.0, line);
+            for x in [-4.0, 4.0] {
+                painter.line_segment([c + vec2(0.0, 2.0), c + vec2(x, -2.0)], line);
+            }
+            painter.hline(c.x - 8.0..=c.x + 8.0, c.y + 7.0, line);
         }
         Icon::Settings => {
             painter.rect(rect, RADIUS_CONTROL, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);

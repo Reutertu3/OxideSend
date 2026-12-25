@@ -1,5 +1,5 @@
 //! What the interface needs from Android, by calls between Rust and MainActivity.kt.
-use crate::{post, Device, Event, Picked};
+use crate::{news::Note, post, Device, Event, Picked};
 use android_activity::AndroidApp;
 use eframe::egui;
 use jni::objects::{JLongArray, JObject, JObjectArray, JString, JValue};
@@ -88,9 +88,30 @@ pub fn leave() -> Result<(), String> {
     with_activity(|env, activity| env.call_method(activity, "leave", "()V", &[]).map(drop))
 }
 
-/// Runs a foreground service while something is on its way. Fails while the app is in the background.
-pub fn set_busy(busy: bool) -> Result<(), String> {
-    with_activity(|env, activity| env.call_method(activity, "setBusy", "(Z)V", &[busy.into()]).map(drop))
+/// Runs a foreground service while the app should stay reachable or something is on its way. Can't start one
+/// while the app is in the background.
+pub fn set_service(background: bool, busy: bool) -> Result<(), String> {
+    let args = [background.into(), busy.into()];
+    with_activity(|env, activity| env.call_method(activity, "setService", "(ZZ)V", &args).map(drop))
+}
+
+pub fn show_note(note: &Note) -> Result<(), String> {
+    with_activity(|env, activity| {
+        let (id, title) = (env.new_string(&note.id)?, env.new_string(&note.title)?);
+        let body = env.new_string(&note.body)?;
+        let texts = [&id, &title, &body].map(|text| JValue::Object(text));
+        let args = [texts[0], texts[1], texts[2], note.ask.into()];
+        let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V";
+        env.call_method(activity, "showNote", signature, &args).map(drop)
+    })
+}
+
+pub fn hide_note(id: &str) -> Result<(), String> {
+    with_activity(|env, activity| {
+        let id = env.new_string(id)?;
+        env.call_method(activity, "hideNote", "(Ljava/lang/String;)V", &[JValue::Object(&id)])
+            .map(drop)
+    })
 }
 
 pub fn open(uri: &str) -> std::io::Result<File> {
@@ -171,6 +192,25 @@ extern "system" fn Java_io_github_reutertu3_oxidesend_MainActivity_onText(
     if let (Ok(tag), Ok(text)) = (string(&mut env, tag), string(&mut env, value)) {
         post(Event::Text { tag, text });
     }
+}
+
+#[no_mangle]
+extern "system" fn Java_io_github_reutertu3_oxidesend_MainActivity_onAnswer(
+    mut env: JNIEnv,
+    _: JObject,
+    id: JObject,
+    accept: jboolean,
+) {
+    if let Ok(id) = string(&mut env, id) {
+        crate::answer(&id, accept != 0);
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_io_github_reutertu3_oxidesend_MainActivity_onVisible(_: JNIEnv, _: JObject, visible: jboolean) {
+    crate::set_focused(visible != 0);
+    // Android allows starting the service now, even if nothing else changed.
+    crate::CHANGED.notify_one();
 }
 
 #[no_mangle]

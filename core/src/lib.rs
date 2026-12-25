@@ -7,7 +7,7 @@ pub mod server;
 mod tls;
 
 pub use files::{Item, Source};
-pub use node::{Config, Node, Settings, Status};
+pub use node::{Config, Node, Settings, Status, Transfer};
 
 use std::net::{Ipv4Addr, TcpListener};
 

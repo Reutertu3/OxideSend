@@ -1,7 +1,6 @@
 //! "Send to" in the file manager. It starts OxideSend with the chosen paths, and a second OxideSend hands
 //! them to the one that is already running.
 use crate::{platform, Event};
-use eframe::egui::{Context, ViewportCommand};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,15 +37,14 @@ pub fn hand_over() -> bool {
 }
 
 /// Waits for paths from later starts, and comes to the front when they arrive.
-pub fn watch(ctx: Context) {
+pub fn watch() {
     let Some(inbox) = inbox().filter(|_| RUNNING.get().is_some()) else {
         return;
     };
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(200));
         for paths in take(&inbox) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            crate::show();
             if !paths.is_empty() {
                 platform::stage(paths, Event::Shared);
             }
